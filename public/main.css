@@ -4,7 +4,7 @@
     align-items: center;
     font-size: 24px;
     color: #b007f3;
-    background : linear-gradient(to bottom right, #b47d04, #b007f3);
+    background : linear-gradient(to bottom right, #ffffff, #ffffff);
 }
 
 #phoenixImage {
@@ -29,7 +29,7 @@
     font-size: 16px;
     cursor: pointer;
     color:#030000;
-    background : linear-gradient(to bottom right, #b47d04, #b007f3);
+    background : linear-gradient(to bottom right, #ffffff, #ffffff);
 }
 
 #decoBtn { 
@@ -41,9 +41,7 @@
     background-color: transparent;
 }
 
-body {
-    background : linear-gradient(to bottom right, #f00707, #eeff00);
-}
+
 
 #Map {
     height: 600px;
@@ -64,24 +62,24 @@ body {
     gap: 16px;
     max-width: 520px;
     padding: 6px 0;
-    background : linear-gradient(to bottom right, #b47d04, #b007f3);
+    background : linear-gradient(to bottom right, #ffffff, #ffffff);
 }
 
 #supprBtn {
-    background : linear-gradient(to bottom right, #b47d04, #b007f3);
+    background : linear-gradient(to bottom right, #ffffff, #ffffff);
 }
 
 #afficherUserBtn {
-    background : linear-gradient(to bottom right, #b47d04, #b007f3);
+    background : linear-gradient(to bottom right, #ffffff, #ffffff);
 }
 
 #changemdp {
-    background : linear-gradient(to bottom right, #b47d04, #b007f3);
+    background : linear-gradient(to bottom right, #ffffff, #ffffff);
 }
 
 
 #changePasswordBtn {
-    background : linear-gradient(to bottom right, #b47d04, #b007f3);
+    background : linear-gradient(to bottom right, #ffffff, #ffffff);
 
     
 }

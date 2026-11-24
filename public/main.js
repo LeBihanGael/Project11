@@ -238,4 +238,11 @@ new L.TileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19
 }).addTo(map);
 
-new L.marker([50.5, 30.5]).addTo(map);
+fetch('/getGPSposition')
+    .then(response => response.json())
+    .then(data => {
+        data.forEach(position => {
+            new L.Marker([position.lat, position.lng]).addTo(map);
+        });
+    })
+    .catch(() => console.error('Erreur lors de la récupération des positions GPS.'));

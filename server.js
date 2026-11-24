@@ -48,7 +48,7 @@ function requireAdmin(req, res, next) {
   });
 }
 
-////////////////////////////////////////////////////////////// ROUTES ////////////////////////////////////////////////////////////////
+
 
 // Inscription avec mot de passe haché et ne pas pouvoir créer 2 user avec le même login et 8 caractères minimum pour le mot de passe
 app.post('/register', async (req, res) => {
@@ -240,6 +240,18 @@ app.post('/register', async (req, res) => {
       console.error('Erreur lors du hachage du mot de passe :', err);
       res.status(500).json({ message: 'Erreur serveur' });
     }
+  });
+
+  app.get('/getGPSposition', (req, res) => {
+    connection.query('SELECT lat, lng FROM gps', (err, results) => {
+      if (err) {
+        console.error('Erreur lors de la récupération des positions GPS :', err);
+        res.status(500).json({ message: 'Erreur serveur' });
+        return;
+      }
+      res.json(results);
+      console.log('Positions GPS récupérées avec succès !');
+    });
   });
 
   const PORT = process.env.PORT || 5000;
