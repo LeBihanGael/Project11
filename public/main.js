@@ -11,7 +11,6 @@ const mapElement = document.getElementById('Map');
 let currentUser = null;
 const changePasswordBtn = document.getElementById('changePasswordBtn');
 const changemdpBtn = document.getElementById('changemdp');
-
 mapElement.style.display = 'none';
 
 
