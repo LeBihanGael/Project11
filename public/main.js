@@ -217,6 +217,7 @@ changePasswordBtn.addEventListener('click', () => {
         .then(data => {
             alert(data.message);
             if (data.message === 'Mot de passe changé avec succès !') {
+                localStorage.setItem('token', data.token);
                 document.getElementById('newPasswordInput').value = '';
                 document.getElementById('changePasswordForm').style.display = 'none';
             }

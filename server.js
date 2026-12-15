@@ -4,7 +4,9 @@ const app = express();
 const mysql = require('mysql2');
 const bcrypt = require('bcrypt');
 const jwt = require('jsonwebtoken');
-const tokenSecret = process.env.JWT_SECRET || process.env.SESSION_SECRET || require('crypto').randomBytes(32).toString('hex');
+const crypto = require('crypto');
+const { rateLimit } = require('express-rate-limit');
+const tokenSecret = process.env.JWT_SECRET || process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 
 const connection = mysql.createConnection({
@@ -28,14 +30,68 @@ app.use('/leaflet', express.static('leaflet'));
 app.use(express.json());
 
 
+// Limite par adresse IP : 20 connexions échouées par 15 minutes.
+const limiteConnexionIp = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Trop de tentatives. Réessayez dans 15 minutes.' }
+});
+
+// Verrouillage temporaire par login : 5 échecs par 15 minutes, quelle que soit l'adresse IP.
+// Le login est normalisé car MySQL peut considérer "admin", "ADMIN" et "àdmin " comme identiques.
+const verrouillageLogin = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.body.login.normalize('NFKD').replace(/\p{M}/gu, '').trim().toLowerCase(),
+  message: { message: 'Trop de tentatives. Réessayez dans 15 minutes.' }
+});
+
+// Limite par adresse IP : 10 demandes d'inscription par heure.
+const limiteInscription = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Trop de demandes d\'inscription. Réessayez plus tard.' }
+});
+
+// Hash factice : la connexion prend le même temps que le login existe ou non.
+const hashFactice = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
+
+// Empreinte du mot de passe actuel : elle change avec lui, ce qui invalide les anciens tokens.
+function versionToken(hashedPassword) {
+  return crypto.createHmac('sha256', tokenSecret).update(hashedPassword).digest('hex');
+}
+
+function creerToken(user, hashedPassword) {
+  return jwt.sign({ Id: user.Id, login: user.login, version: versionToken(hashedPassword) }, tokenSecret, { expiresIn: '1h' });
+}
+
+// Vérifie la signature du token, puis que le compte existe encore avec le même mot de passe.
 function requireToken(req, res, next) {
   const token = req.headers.authorization?.split(' ')[1];
   if (!token) return res.status(401).json({ message: 'Connexion requise.' });
 
-  jwt.verify(token, tokenSecret, (err, user) => {
+  jwt.verify(token, tokenSecret, (err, payload) => {
     if (err) return res.status(401).json({ message: 'Token invalide.' });
-    req.user = user;
-    next();
+
+    connection.query('SELECT Id, login, password FROM user WHERE Id = ?', [payload.Id], (err, results) => {
+      if (err) {
+        console.error('Erreur lors de la vérification du token :', err);
+        return res.status(500).json({ message: 'Erreur serveur' });
+      }
+      if (results.length === 0 || payload.version !== versionToken(results[0].password)) {
+        return res.status(401).json({ message: 'Token invalide.' });
+      }
+      req.user = { Id: results[0].Id, login: results[0].login };
+      next();
+    });
   });
 }
 
@@ -51,48 +107,65 @@ function requireAdmin(req, res, next) {
 
 
 // Inscription avec mot de passe haché et ne pas pouvoir créer 2 user avec le même login et 8 caractères minimum pour le mot de passe
-app.post('/register', async (req, res) => {
+// Le même message est renvoyé pour toute inscription refusée, sans préciser que le login existe.
+const inscriptionRefusee = { message: 'Inscription impossible avec ces informations.' };
 
-  if (!req.body.inputValue || !req.body.password) {
+app.post('/register', limiteInscription, async (req, res) => {
+  const { inputValue, password } = req.body || {};
+
+  if (typeof inputValue !== 'string' || typeof password !== 'string' || !inputValue || !password) {
     return res.status(400).json({ message: 'Login et mot de passe requis.' });
   }
 
-  if (req.body.password.length < 8) {
+  if (password.length < 8) {
     return res.status(400).json({ message: 'Le mot de passe doit contenir au moins 8 caractères.' });
   }
 
-  connection.query('SELECT * FROM user WHERE login = ?', [req.body.inputValue], async (err, results) => {
+  let hashedPassword;
+  try {
+    // Haché avant la vérification du login pour que le temps de réponse ne révèle rien.
+    hashedPassword = await bcrypt.hash(password, 10);
+  } catch (err) {
+    return res.status(500).json({ message: 'Erreur lors du hachage du mot de passe' });
+  }
+
+  connection.query('SELECT Id FROM user WHERE login = ?', [inputValue], (err, results) => {
     if (err) {
       console.error('Erreur lors de la vérification du login :', err);
-      res.status(500).json({ message: 'Erreur serveur' });
-      return;
+      return res.status(500).json({ message: 'Erreur serveur' });
     }
     if (results.length > 0) {
-      res.status(400).json({ message: 'Login déjà utilisé.' });
-      return;
+      return res.status(400).json(inscriptionRefusee);
     }
-    try {
-      const hashedPassword = await bcrypt.hash(req.body.password, 10);
-      connection.query(
-        'INSERT INTO user (login, password) VALUES (?, ?)',
-        [req.body.inputValue, hashedPassword],
-        (err, results) => {
-          if (err) {
-            console.error('Erreur lors de l\'insertion dans la base de données :', err);
-            res.status(500).json({ message: 'Erreur serveur' });
-            return;
-          }
-          res.json({ message: 'Inscription réussie !', userId: results.insertId });
+
+    connection.query(
+      'INSERT INTO user (login, password) VALUES (?, ?)',
+      [inputValue, hashedPassword],
+      (err, results) => {
+        // Deux inscriptions simultanées : la contrainte UNIQUE (migration.sql) bloque la seconde.
+        if (err && err.code === 'ER_DUP_ENTRY') {
+          return res.status(400).json(inscriptionRefusee);
         }
-      );
-    } catch (err) {
-      res.status(500).json({ message: 'Erreur lors du hachage du mot de passe' });
-    }
+        if (err) {
+          console.error('Erreur lors de l\'insertion dans la base de données :', err);
+          return res.status(500).json({ message: 'Erreur serveur' });
+        }
+        res.json({ message: 'Inscription réussie !', userId: results.insertId });
+      }
+    );
   });
 });
 
   //route se connecter 
-  app.post('/connexion', (req, res) => {
+  function verifierChampsConnexion(req, res, next) {
+    const { login, password } = req.body || {};
+    if (typeof login !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ message: 'Login et mot de passe requis.' });
+    }
+    next();
+  }
+
+  app.post('/connexion', limiteConnexionIp, verifierChampsConnexion, verrouillageLogin, (req, res) => {
     const { login, password } = req.body;
     connection.query('SELECT * FROM user WHERE login = ?', [login], async (err, results) => {
       if (err) {
@@ -100,20 +173,17 @@ app.post('/register', async (req, res) => {
         res.status(500).json({ message: 'Erreur serveur' });
         return;
       }
-      if (results.length === 0) {
-        res.status(401).json({ message: 'Identifiants invalides' });
-        return;
-      }
 
       try {
-        const passwordIsValid = await bcrypt.compare(password, results[0].password);
-        if (!passwordIsValid) {
+        const hash = results.length > 0 ? results[0].password : hashFactice;
+        const passwordIsValid = await bcrypt.compare(password, hash);
+        if (results.length === 0 || !passwordIsValid) {
           res.status(401).json({ message: 'Identifiants invalides' });
           return;
         }
 
         const user = { Id: results[0].Id, login: results[0].login };
-        const token = jwt.sign(user, tokenSecret, { expiresIn: '1h' });
+        const token = creerToken(user, results[0].password);
         res.json({ message: 'Connexion réussie !', user, token });
       } catch (compareErr) {
         console.error('Erreur lors de la vérification du mot de passe :', compareErr);
@@ -186,36 +256,27 @@ app.post('/register', async (req, res) => {
   });
 
   //route qui permet de changer le mot de passe d'un utilisateur et on ne peux pas changer pour remettre le même mot de passe que l'ancien et faire en sorte d'avoir 8 caractères minimum pour le mot de passe
-  app.post('/changerMotDePasse', requireToken, async (req, res) => {
+  app.post('/changerMotDePasse', requireToken, (req, res) => {
     const user = req.user;
-    const newPassword = req.body.newPassword;
+    const { newPassword } = req.body || {};
 
-    if (!newPassword || newPassword.length < 8) {
+    if (typeof newPassword !== 'string' || newPassword.length < 8) {
       return res.status(400).json({ message: 'Le mot de passe doit contenir au moins 8 caractères.' });
     }
-  });
-  app.post('/changerMotDePasse', requireToken, async (req, res) => {
-    const user = req.user;
-    const newPassword = req.body.newPassword;
 
-    try {
-      // Vérifier si le nouveau mot de passe est le même que l'ancien
-      connection.query('SELECT password FROM user WHERE Id = ?', [user.Id], async (err, results) => {
-        if (err) {
-          console.error('Erreur lors de la récupération du mot de passe :', err);
-          res.status(500).json({ message: 'Erreur serveur' });
-          return;
-        }
-        if (results.length === 0) {
-          res.status(404).json({ message: 'Utilisateur introuvable.' });
-          return;
-        }
+    connection.query('SELECT password FROM user WHERE Id = ?', [user.Id], async (err, results) => {
+      if (err) {
+        console.error('Erreur lors de la récupération du mot de passe :', err);
+        return res.status(500).json({ message: 'Erreur serveur' });
+      }
+      if (results.length === 0) {
+        return res.status(404).json({ message: 'Utilisateur introuvable.' });
+      }
 
-        const currentHashedPassword = results[0].password;
-        const isSamePassword = await bcrypt.compare(newPassword, currentHashedPassword);
-        if (isSamePassword) {
-          res.status(400).json({ message: 'Le nouveau mot de passe ne peut pas être le même que l\'ancien.' });
-          return;
+      try {
+        // Vérifier si le nouveau mot de passe est le même que l'ancien
+        if (await bcrypt.compare(newPassword, results[0].password)) {
+          return res.status(400).json({ message: 'Le nouveau mot de passe ne peut pas être le même que l\'ancien.' });
         }
 
         const hashedPassword = await bcrypt.hash(newPassword, 10);
@@ -225,21 +286,20 @@ app.post('/register', async (req, res) => {
           (err, results) => {
             if (err) {
               console.error('Erreur lors de la mise à jour du mot de passe :', err);
-              res.status(500).json({ message: 'Erreur serveur' });
-              return;
+              return res.status(500).json({ message: 'Erreur serveur' });
             }
             if (results.affectedRows === 0) {
-              res.status(404).json({ message: 'Utilisateur introuvable.' });
-              return;
+              return res.status(404).json({ message: 'Utilisateur introuvable.' });
             }
-            res.json({ message: 'Mot de passe changé avec succès !' });
+            // Les anciens tokens ne sont plus valides : on en donne un nouveau à cette session.
+            res.json({ message: 'Mot de passe changé avec succès !', token: creerToken(user, hashedPassword) });
           }
         );
-      });
-    } catch (err) {
-      console.error('Erreur lors du hachage du mot de passe :', err);
-      res.status(500).json({ message: 'Erreur serveur' });
-    }
+      } catch (err) {
+        console.error('Erreur lors du hachage du mot de passe :', err);
+        res.status(500).json({ message: 'Erreur serveur' });
+      }
+    });
   });
 
   app.get('/getGPSposition', (req, res) => {
