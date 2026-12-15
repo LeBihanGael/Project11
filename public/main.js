@@ -71,6 +71,9 @@ function afficherEtatConnexion(user) {
         text.textContent = `Bienvenue ${user.login} !`;
         changemdpBtn.style.display = 'block';
         mapElement.style.display = 'block';
+        // La carte était masquée : Leaflet doit recalculer sa taille avant d'afficher les points.
+        map.invalidateSize();
+        chargerPositionsGPS();
     } else {
         loginInput.style.display = 'block';
         passwordInput.style.display = 'block';
@@ -238,11 +241,21 @@ new L.TileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19
 }).addTo(map);
 
-fetch('/getGPSposition')
-    .then(response => response.json())
-    .then(data => {
-        data.forEach(position => {
-            new L.Marker([position.lat, position.lng]).addTo(map);
-        });
+// Récupère les points GPS, uniquement une fois l'utilisateur connecté.
+function chargerPositionsGPS() {
+    fetch('/getGPSposition', {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
     })
-    .catch(() => console.error('Erreur lors de la récupération des positions GPS.'));
+        .then(response => {
+            if (!response.ok) {
+                throw new Error('Accès refusé');
+            }
+            return response.json();
+        })
+        .then(data => {
+            data.forEach(position => {
+                new L.Marker([position.lat, position.lng]).addTo(map);
+            });
+        })
+        .catch(() => console.error('Erreur lors de la récupération des positions GPS.'));
+}

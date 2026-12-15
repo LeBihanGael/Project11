@@ -302,7 +302,8 @@ app.post('/register', limiteInscription, async (req, res) => {
     });
   });
 
-  app.get('/getGPSposition', (req, res) => {
+  // Les positions GPS sont réservées aux utilisateurs connectés.
+  app.get('/getGPSposition', requireToken, (req, res) => {
     connection.query('SELECT lat, lng FROM gps', (err, results) => {
       if (err) {
         console.error('Erreur lors de la récupération des positions GPS :', err);
